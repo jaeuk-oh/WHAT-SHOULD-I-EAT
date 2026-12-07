@@ -8,9 +8,6 @@
   ],
   "functions": {
     "api/**/*.ts": {
-      "maxDuration": 60
-    },
-    "api/receipt-scan.ts": {
       "maxDuration": 90
     }
   },
@@ -73,6 +70,9 @@
     }
   ],
   "crons": [
-    { "path": "/api/cron/expiry-notify", "schedule": "0 0 * * *" }
+    {
+      "path": "/api/cron/expiry-notify",
+      "schedule": "0 0 * * *"
+    }
   ]
 }
