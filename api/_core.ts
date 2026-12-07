@@ -231,30 +231,39 @@ export async function recommendRecipes(input: RecommendInput): Promise<Recommend
     .map(({ recipe }) => recipe);
 }
 
-const RECEIPT_JSON_SHAPE = `{ "items": [ { "name": string, "category": "${INGREDIENT_CATEGORIES.join('"|"')}", "quantity": string, "shelfLifeDays": integer } ] }`;
+// receiptText(영수증에 찍힌 상품명 원문)를 먼저 받아 적게 한다 — 원문을 옮겨 적는 단계가 없으면
+// 모델이 글자를 제대로 안 읽고 "돼지고기·스테이크·하이볼"처럼 그럴듯한 재료를 지어냈다(2026-12 실제 사례).
+const RECEIPT_JSON_SHAPE = `{ "items": [ { "receiptText": string, "name": string, "category": "${INGREDIENT_CATEGORIES.join('"|"')}", "quantity": string, "shelfLifeDays": integer } ] }`;
 
 export async function scanReceiptImage(image: string): Promise<ScannedItem[]> {
   const messages: ChatParams['messages'] = [
-      {
-        role: 'system',
-        content:
-          '너는 한국 마트/편의점 영수증에서 식재료를 추출하는 도우미다. ' +
-          '영수증 이미지에서 식품 항목만 추출하고, 생활용품·봉투·비닐 같은 비식품은 제외한다. ' +
-          '소주·맥주·와인·막걸리 등 주류(예: 참이슬, 처음처럼, 카스, 테라)는 술이지 식재료가 아니므로 반드시 제외한다. ' +
-          '각 항목의 상품명은 브랜드/용량을 뺀 간결한 재료명으로 정리한다 (예: "서울우유 1L" → "우유"). ' +
-          '카테고리는 주어진 목록에서만 고른다 (예: 두부·콩나물은 콩류, 애호박·오이 등 채소는 채소류, 우유·치즈는 유제품, ' +
-          '계란·면·소스는 기타, 돼지고기·소고기·닭고기·삼겹살·소시지·햄 등 고기·육가공품은 육류). ' +
-          'quantity에는 영수증의 수량이나 용량을 짧게 적는다 (예: "1팩", "2개", "500g", "1L"). 알 수 없으면 "1개". ' +
-          'shelfLifeDays는 일반적인 냉장 보관 기준 예상 보관일수를 정수로 추정한다.\n\n' +
-          `다른 설명 없이 아래 형식의 JSON 객체만 답한다(코드펜스 금지):\n${RECEIPT_JSON_SHAPE}`,
-      },
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: '이 영수증에서 식재료를 추출해줘.' },
-          { type: 'image_url', image_url: { url: image } },
-        ],
-      },
+    {
+      role: 'system',
+      content:
+        '너는 한국 마트/편의점 영수증에서 식재료를 추출하는 도우미다.\n' +
+        '먼저 영수증의 상품 줄을 위에서 아래로 한 줄씩 읽는다. 영수증에 실제로 찍힌 상품만 다루고, ' +
+        '보이지 않는 상품을 추측해서 만들어내면 절대 안 된다. 글자가 흐려 확신이 없으면 그 줄은 건너뛴다.\n' +
+        '상품 줄이 아닌 것은 무시한다: 바코드 숫자만 있는 줄(예: "8801492374189"), 할인·행사 줄(예: "ㄴ 수산대전 -700"), ' +
+        '헤더·합계·결제·포인트 줄, 줄 앞의 "*" 표시.\n' +
+        '각 항목의 receiptText에는 영수증에 찍힌 상품명을 글자 그대로 옮겨 적는다(예: "하림닭다리살400g").\n' +
+        'name은 receiptText에서 브랜드·용량·포장 표기를 뺀 재료명이다. 반드시 receiptText에 있는 단어에서 나와야 한다 ' +
+        '(예: "하림닭다리살400g" → "닭다리살", "소소한하루 흙당근" → "당근", "파머스픽 1등급란 10" → "계란", ' +
+        '"5K 스모킹델리햄 500g" → "햄", "해표참기름 350ML" → "참기름", "백오이(2입/봉)" → "오이").\n' +
+        '식품만 남긴다: 칼·주방용품·생활용품·봉투 같은 비식품은 제외한다. ' +
+        '소주·맥주·와인·막걸리·하이볼 등 주류(예: 참이슬, 처음처럼, 카스, 테라)도 식재료가 아니므로 제외한다.\n' +
+        '카테고리는 주어진 목록에서만 고른다 (예: 두부·콩나물은 콩류, 대파·오이·당근·고추 등 채소는 채소류, 우유·치즈는 유제품, ' +
+        '계란·면·김·단무지·어묵·맛살·소스·기름은 기타, 돼지고기·소고기·닭고기·닭다리살·삼겹살·소시지·햄 등 고기·육가공품은 육류).\n' +
+        'quantity에는 수량 칸의 숫자나 상품명의 용량·입수를 짧게 적는다 (예: 수량 4 → "4개", "400g", "10구", "2개"). 알 수 없으면 "1개".\n' +
+        'shelfLifeDays는 일반적인 냉장 보관 기준 예상 보관일수를 정수로 추정한다.\n\n' +
+        `다른 설명 없이 아래 형식의 JSON 객체만 답한다(코드펜스 금지):\n${RECEIPT_JSON_SHAPE}`,
+    },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: '이 영수증의 상품 줄을 읽고 식재료만 추출해줘.' },
+        { type: 'image_url', image_url: { url: image } },
+      ],
+    },
   ];
 
   let response: OpenAI.Chat.Completions.ChatCompletion | undefined;
@@ -265,10 +274,13 @@ export async function scanReceiptImage(image: string): Promise<ScannedItem[]> {
         model,
         messages,
         // 영수증 한 장에 나올 항목 수는 뻔히 한정적이다 — 응답이 한없이 늘어지는 것을 막아 지연을 줄인다.
-        max_tokens: 1500,
+        max_tokens: 2000,
+        // 원문을 옮겨 적는 작업이라 창의성이 필요 없다 — 지어내기를 줄인다.
+        temperature: 0,
         // nemotron 계열은 기본으로 사고 트레이스를 content에 흘려 JSON 전에 토큰을 다 써버린다.
         ...(model.startsWith('nvidia/nemotron') ? { chat_template_kwargs: { enable_thinking: false } } : {}),
       } as ChatParams);
+      console.info(`receipt-scan: 비전 모델 ${model} 사용`);
       break;
     } catch (e) {
       lastError = e;
