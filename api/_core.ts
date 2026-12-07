@@ -16,15 +16,28 @@ export function getTextModel() {
 }
 
 /**
- * 영수증 이미지 인식용 비전-언어 모델.
- * 기존 기본값 nvidia/nemotron-nano-12b-v2-vl은 2026-08-26 NVIDIA NIM에서 단종(410 Gone)됐다.
- * 후속으로 nvidia/nemotron-parse(전용 요청 형식 필요, 비호환) · meta/llama-3.2-90b-vision-instruct
- * (품질은 가장 좋으나 응답 60초+로 Vercel 함수 제한에 걸림) · microsoft/phi-3-vision-128k-instruct ·
- * nvidia/vila(둘 다 이 계정에서 404, 비활성)를 실제 한글 영수증으로 테스트해보고,
- * 제한시간 안에 안정적으로 끝나는 11b로 교체함(대신 프롬프트에서 카테고리·주류 제외를 더 명시).
+ * 영수증 이미지 인식용 비전-언어 모델 후보(앞에서부터 시도).
+ * NVIDIA NIM은 모델을 예고 없이 단종(410 Gone)시킨다 — nemotron-nano-12b-v2-vl(2026-08),
+ * llama-3.2-11b-vision-instruct(2026-12)가 연달아 내려가 영수증 스캔이 전량 실패했다.
+ * 한 모델에 묶이지 않도록 후보 목록을 두고, 모델을 쓸 수 없다는 응답(400/404/410/422)이면 다음 후보로 넘어간다.
+ * 후보는 2026-12-07 기준 /v1/models 목록에서 이미지 입력을 받는 모델로 골랐다.
+ * NVIDIA_VISION_MODEL을 지정하면 그 모델을 맨 앞에 둔다.
  */
-export function getVisionModel() {
-  return process.env.NVIDIA_VISION_MODEL || 'meta/llama-3.2-11b-vision-instruct';
+const VISION_MODEL_CANDIDATES = [
+  'nvidia/nemotron-3.5-super-vl-120b-a12b',
+  'google/gemma-3-12b-it',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+];
+
+export function getVisionModels(): string[] {
+  const override = process.env.NVIDIA_VISION_MODEL?.trim();
+  return override ? [override, ...VISION_MODEL_CANDIDATES.filter((m) => m !== override)] : VISION_MODEL_CANDIDATES;
+}
+
+/** 모델 자체를 쓸 수 없다는 응답인지(다음 후보로 넘어갈 만한 오류인지). */
+function isModelUnavailable(e: unknown): boolean {
+  const status = (e as { status?: number } | null)?.status;
+  return status === 400 || status === 404 || status === 410 || status === 422;
 }
 
 /**
@@ -221,9 +234,7 @@ export async function recommendRecipes(input: RecommendInput): Promise<Recommend
 const RECEIPT_JSON_SHAPE = `{ "items": [ { "name": string, "category": "${INGREDIENT_CATEGORIES.join('"|"')}", "quantity": string, "shelfLifeDays": integer } ] }`;
 
 export async function scanReceiptImage(image: string): Promise<ScannedItem[]> {
-  const response = await getNvidia().chat.completions.create({
-    model: getVisionModel(),
-    messages: [
+  const messages: ChatParams['messages'] = [
       {
         role: 'system',
         content:
@@ -244,10 +255,28 @@ export async function scanReceiptImage(image: string): Promise<ScannedItem[]> {
           { type: 'image_url', image_url: { url: image } },
         ],
       },
-    ],
-    // 영수증 한 장에 나올 항목 수는 뻔히 한정적이다 — 응답이 한없이 늘어지는 것을 막아 지연을 줄인다.
-    max_tokens: 1500,
-  });
+  ];
+
+  let response: OpenAI.Chat.Completions.ChatCompletion | undefined;
+  let lastError: unknown;
+  for (const model of getVisionModels()) {
+    try {
+      response = await getNvidia().chat.completions.create({
+        model,
+        messages,
+        // 영수증 한 장에 나올 항목 수는 뻔히 한정적이다 — 응답이 한없이 늘어지는 것을 막아 지연을 줄인다.
+        max_tokens: 1500,
+        // nemotron 계열은 기본으로 사고 트레이스를 content에 흘려 JSON 전에 토큰을 다 써버린다.
+        ...(model.startsWith('nvidia/nemotron') ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+      } as ChatParams);
+      break;
+    } catch (e) {
+      lastError = e;
+      if (!isModelUnavailable(e)) throw e;
+      console.warn(`비전 모델 ${model} 사용 불가(${(e as { status?: number }).status}), 다음 후보로 넘어감`);
+    }
+  }
+  if (!response) throw lastError;
 
   const parsed = extractJson(response.choices[0]?.message?.content);
   const items = Array.isArray(parsed.items) ? (parsed.items as Partial<ScannedItem>[]) : [];

@@ -309,7 +309,7 @@ npx vercel --prod
 `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`,
 `VITE_FIREBASE_DATABASE_ID`
 
-선택 환경변수 `NVIDIA_TEXT_MODEL` / `NVIDIA_VISION_MODEL`로 모델을 바꿀 수 있다 (기본값은 `.env.example` 참고).
+선택 환경변수 `NVIDIA_TEXT_MODEL` / `NVIDIA_VISION_MODEL`로 모델을 바꿀 수 있다 (비전 모델은 지정값을 먼저 시도하고, 단종 등으로 쓸 수 없으면 코드의 후보 목록으로 넘어간다) (기본값은 `.env.example` 참고).
 
 > **`FIREBASE_SERVICE_ACCOUNT`를 빼먹지 말 것.** 없으면 레이트리밋이 인스턴스 메모리 폴백으로
 > 동작해 방어력이 크게 떨어지고(서버리스라 인스턴스마다 카운터가 따로 논다), 회원 탈퇴가 503으로 실패하며, 크론(임박 재료 알림)도 Firestore를 읽지 못해 동작하지 않는다.
